@@ -78,7 +78,7 @@ struct PlaybackContainerView: View {
             }
 
             if isLoading {
-                ProgressView("正在解析直链...")
+                ProgressView("正在解析")
                     .controlSize(.large)
                     .tint(.white)
             }
@@ -98,13 +98,13 @@ struct PlaybackContainerView: View {
                 break
             }
         }
-        .onExitCommand {
+        .onExitCommand(perform: (showInfoDrawer || activeEngine == .software || isLoading || errorMessage != nil) ? {
             if showInfoDrawer {
                 showInfoDrawer = false
             } else {
                 dismiss()
             }
-        }
+        } : nil)
         .onAppear {
             activeEngine = auth.preferredEngine
             activeMediaId = target.id
