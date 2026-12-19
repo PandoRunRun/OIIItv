@@ -1,0 +1,110 @@
+import SwiftUI
+import KSPlayer
+
+struct SoftwareKSPlayerView: UIViewRepresentable {
+    let url: URL
+    let title: String
+    let headers: [String: String]
+    let onPlaybackReady: () -> Void
+    let onStatsUpdate: (LiveStreamStats) -> Void
+    let onError: (String) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        // Force KSPlayer to use the FFmpeg software decode engine (KSMEPlayer)
+        KSOptions.firstPlayerType = KSMEPlayer.self
+        KSOptions.secondPlayerType = nil
+
+        let options = KSOptions()
+        options.userAgent = headers["User-Agent"] ?? "AptvPlayer/1.5.4"
+        options.appendHeader(headers)
+        options.hardwareDecode = false
+
+        let layer = KSPlayerLayer(
+            url: url,
+            isAutoPlay: true,
+            options: options,
+            delegate: context.coordinator
+        )
+        context.coordinator.playerLayer = layer
+        return layer.player.view ?? UIView()
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.playerLayer?.pause()
+        coordinator.playerLayer?.delegate = nil
+        coordinator.playerLayer = nil
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            onPlaybackReady: onPlaybackReady,
+            onStatsUpdate: onStatsUpdate,
+            onError: onError
+        )
+    }
+
+    final class Coordinator: NSObject, KSPlayerLayerDelegate {
+        var playerLayer: KSPlayerLayer?
+        private let onPlaybackReady: () -> Void
+        private let onStatsUpdate: (LiveStreamStats) -> Void
+        private let onError: (String) -> Void
+        private var didReportReady = false
+
+        init(
+            onPlaybackReady: @escaping () -> Void,
+            onStatsUpdate: @escaping (LiveStreamStats) -> Void,
+            onError: @escaping (String) -> Void
+        ) {
+            self.onPlaybackReady = onPlaybackReady
+            self.onStatsUpdate = onStatsUpdate
+            self.onError = onError
+        }
+
+        func player(layer: KSPlayerLayer, state: KSPlayerState) {
+            DispatchQueue.main.async {
+                switch state {
+                case .readyToPlay:
+                    if !self.didReportReady {
+                        self.didReportReady = true
+                        self.onPlaybackReady()
+                    }
+                    self.emitStats(from: layer)
+                case .error:
+                    self.onError("软解引擎无法播放当前流")
+                default:
+                    break
+                }
+            }
+        }
+
+        func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+            DispatchQueue.main.async {
+                self.emitStats(from: layer)
+            }
+        }
+
+        func player(layer: KSPlayerLayer, finish error: Error?) {
+            if let error {
+                DispatchQueue.main.async {
+                    self.onError(error.localizedDescription)
+                }
+            }
+        }
+
+        func player(layer: KSPlayerLayer, bufferedCount: Int, consumeTime: TimeInterval) {}
+
+        private func emitStats(from layer: KSPlayerLayer) {
+            var stats = LiveStreamStats()
+            let size = layer.player.naturalSize
+            if size.width > 0 && size.height > 0 {
+                stats.width = Int(size.width.rounded())
+                stats.height = Int(size.height.rounded())
+            }
+            if stats.width != nil {
+                onStatsUpdate(stats)
+            }
+        }
+    }
+}

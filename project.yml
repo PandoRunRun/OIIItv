@@ -1,0 +1,36 @@
+name: AppleTVOne
+options:
+  bundleIdPrefix: one.applemusic
+  deploymentTarget:
+    tvOS: "17.0"
+  xcodeVersion: "16.0"
+
+packages:
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    from: 2.3.4
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_BITCODE: false
+
+targets:
+  AppleTVOne:
+    type: application
+    platform: tvOS
+    sources:
+      - path: AppleTVOne
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: one.applemusic.tv
+        TARGETED_DEVICE_FAMILY: "3"
+        INFOPLIST_FILE: AppleTVOne/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+        GENERATE_INFOPLIST_FILE: false
+    dependencies:
+      - package: KSPlayer
+        product: KSPlayer
