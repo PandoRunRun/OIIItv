@@ -79,6 +79,7 @@ struct MgtvEpisodesResponse: Decodable {
 struct MgtvShowInfo: Decodable {
     let title: String
     let description: String
+    let story: String?
     let isVip: Bool
 }
 
@@ -202,4 +203,9 @@ struct PlaybackTarget: Identifiable, Hashable {
     let subtitle: String?
     let artworkURL: String?
     var cameras: [MgtvCameraInfo]? = nil
+    var showTitle: String? = nil
+    var episodeTitle: String? = nil
+    var showDescription: String? = nil
+    var durationText: String? = nil
+    var playlist: [MgtvEpisodeItem]? = nil
 }

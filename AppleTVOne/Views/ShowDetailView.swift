@@ -24,11 +24,12 @@ struct ShowDetailView: View {
     )
 
     private static let varietyClipsKeywords = [
-        "超前营业", "加更", "后花园", "特别企划", "花絮",
+        "超前营业", "超前聚会", "超前彩蛋", "plus版", "plus",
+        "加更", "后花园", "特别企划", "花絮",
         "预告", "宣传片", "特辑", "直拍", "纯享", "精编", "慢直播",
     ]
 
-    private var displayedEpisodes: [MgtvEpisodeItem] {
+    private var chronologicalEpisodes: [MgtvEpisodeItem] {
         var filtered = episodes
         if onlyMain {
             let hasQi = episodes.contains { $0.title.contains("期") }
@@ -48,7 +49,38 @@ struct ShowDetailView: View {
                 filtered = episodes
             }
         }
-        return newestFirst ? Array(filtered.reversed()) : filtered
+        return filtered
+    }
+
+    private var displayedEpisodes: [MgtvEpisodeItem] {
+        let base = chronologicalEpisodes
+        return newestFirst ? Array(base.reversed()) : base
+    }
+
+    private func makePlaybackTarget(for ep: MgtvEpisodeItem) -> PlaybackTarget {
+        let seriesName = info?.title ?? initialTitle
+        let epDisplay = displayEpisodeTitle(ep.title)
+        let showStory: String? = {
+            if let s = info?.story?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+            if let d = info?.description.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
+                return d
+            }
+            return nil
+        }()
+        return PlaybackTarget(
+            id: ep.videoId,
+            kind: "vod",
+            title: "\(seriesName)  \(epDisplay)",
+            subtitle: ep.releaseDate,
+            artworkURL: ep.thumbnail,
+            showTitle: seriesName,
+            episodeTitle: epDisplay,
+            showDescription: showStory,
+            durationText: ep.duration,
+            playlist: chronologicalEpisodes
+        )
     }
 
     var body: some View {
@@ -115,13 +147,7 @@ struct ShowDetailView: View {
                             if let first = displayedEpisodes.first {
                                 HStack(spacing: 18) {
                                     Button {
-                                        activeTarget = PlaybackTarget(
-                                            id: first.videoId,
-                                            kind: "vod",
-                                            title: "\(info?.title ?? initialTitle)  \(displayEpisodeTitle(first.title))",
-                                            subtitle: first.releaseDate,
-                                            artworkURL: first.thumbnail
-                                        )
+                                        activeTarget = makePlaybackTarget(for: first)
                                     } label: {
                                         Label("播放最新", systemImage: "play.fill")
                                             .font(.headline)
@@ -165,13 +191,7 @@ struct ShowDetailView: View {
                                         episode: ep,
                                         displayTitle: displayEpisodeTitle(ep.title)
                                     ) {
-                                        activeTarget = PlaybackTarget(
-                                            id: ep.videoId,
-                                            kind: "vod",
-                                            title: "\(info?.title ?? initialTitle)  \(displayEpisodeTitle(ep.title))",
-                                            subtitle: ep.releaseDate,
-                                            artworkURL: ep.thumbnail
-                                        )
+                                        activeTarget = makePlaybackTarget(for: ep)
                                     }
                                     .focused($focusedEpisodeId, equals: ep.videoId)
                                 }

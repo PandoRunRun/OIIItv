@@ -6,8 +6,16 @@ struct PlaybackContainerView: View {
 
     let target: PlaybackTarget
 
+    @StateObject private var panelState = PlayerPanelState()
+
     @State private var activeEngine: PlayerEngineType = .native
     @State private var activeMediaId: String = ""
+    @State private var activeShowTitle: String = ""
+    @State private var activeEpisodeTitle: String = ""
+    @State private var activeSubtitle: String?
+    @State private var activeArtworkURL: String?
+    @State private var activeDurationText: String?
+
     @State private var didAutoFallback = false
     @State private var playbackReady = false
     @State private var resolvedURL: URL?
@@ -17,8 +25,38 @@ struct PlaybackContainerView: View {
     @State private var liveStats = LiveStreamStats()
     @State private var isLoading = true
     @State private var errorMessage: String?
-    // Hidden by default like Infuse — swipe Down / press Down to open the Info drawer
-    @State private var showInfoDrawer = false
+
+    // Software mode swipe-down drawer (native mode uses AVPlayerViewController.customInfoViewControllers)
+    @State private var showSoftwareDrawer = false
+    @State private var softwareDrawerTab: SoftwareDrawerTab = .episodes
+
+    // Netflix / Disney+-style Next Episode countdown state
+    @State private var nextCountdownSeconds: Int?
+    @State private var nextCountdownProgress: Double = 0
+    @State private var nextCountdownDismissed = false
+    @State private var countdownTimer: Timer?
+
+    private enum SoftwareDrawerTab: String, CaseIterable {
+        case episodes = "分集"
+        case info = "简介"
+    }
+
+    private var playlist: [MgtvEpisodeItem] {
+        target.playlist ?? []
+    }
+
+    private var nextEpisode: MgtvEpisodeItem? {
+        guard target.kind == "vod", !playlist.isEmpty else { return nil }
+        guard let idx = playlist.firstIndex(where: { $0.videoId == activeMediaId }),
+              idx + 1 < playlist.count else {
+            return nil
+        }
+        return playlist[idx + 1]
+    }
+
+    private var isCountdownVisible: Bool {
+        nextCountdownSeconds != nil && nextEpisode != nil && !isLoading && errorMessage == nil
+    }
 
     var body: some View {
         ZStack {
@@ -30,15 +68,25 @@ struct PlaybackContainerView: View {
                     case .native:
                         NativeAVPlayerView(
                             url: url,
-                            title: target.title,
-                            subtitle: target.subtitle,
+                            showTitle: activeShowTitle,
+                            episodeTitle: activeEpisodeTitle.isEmpty ? nil : activeEpisodeTitle,
                             headers: APIClient.cdnPlaybackHeaders,
+                            panelState: panelState,
+                            onSelectEpisode: { ep in
+                                switchToEpisode(ep)
+                            },
+                            onSelectCamera: { cam in
+                                switchToCamera(cam)
+                            },
                             onPlaybackReady: {
                                 playbackReady = true
                                 errorMessage = nil
                             },
                             onStatsUpdate: { stats in
                                 mergeStats(stats)
+                            },
+                            onTimeUpdate: { current, duration in
+                                handleTimeUpdate(current: current, duration: duration)
                             },
                             onError: { err in
                                 handlePlaybackError(err)
@@ -47,7 +95,7 @@ struct PlaybackContainerView: View {
                     case .software:
                         SoftwareKSPlayerView(
                             url: url,
-                            title: target.title,
+                            title: activeShowTitle,
                             headers: APIClient.cdnPlaybackHeaders,
                             onPlaybackReady: {
                                 playbackReady = true
@@ -55,6 +103,9 @@ struct PlaybackContainerView: View {
                             },
                             onStatsUpdate: { stats in
                                 mergeStats(stats)
+                            },
+                            onTimeUpdate: { current, duration in
+                                handleTimeUpdate(current: current, duration: duration)
                             },
                             onError: { err in
                                 handlePlaybackError(err)
@@ -66,15 +117,36 @@ struct PlaybackContainerView: View {
                 .ignoresSafeArea()
             }
 
-            // Infuse-style swipe-down top info panel (hidden by default)
-            if showInfoDrawer {
+            // Software decode mode swipe-down tabbed panel (hidden by default)
+            if activeEngine == .software && showSoftwareDrawer {
                 VStack {
-                    infoDrawer
+                    softwareInfoDrawer
                         .transition(.move(edge: .top).combined(with: .opacity))
                     Spacer()
                 }
                 .padding(.horizontal, 56)
-                .padding(.top, 40)
+                .padding(.top, 36)
+            }
+
+            // Netflix / Disney+-style bottom-right Next Episode countdown fill button
+            if isCountdownVisible, let next = nextEpisode, let remaining = nextCountdownSeconds {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        NextEpisodeCountdownButton(
+                            nextEpisodeTitle: next.title,
+                            secondsLeft: remaining,
+                            progress: nextCountdownProgress,
+                            onPlayNow: {
+                                switchToEpisode(next)
+                            }
+                        )
+                    }
+                    .padding(.trailing, 72)
+                    .padding(.bottom, 64)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if isLoading {
@@ -87,20 +159,24 @@ struct PlaybackContainerView: View {
                 errorOverlay(message: errorMessage)
             }
         }
-        .animation(.easeOut(duration: 0.24), value: showInfoDrawer)
+        .animation(.easeOut(duration: 0.24), value: showSoftwareDrawer)
+        .animation(.easeOut(duration: 0.24), value: isCountdownVisible)
         .onMoveCommand { direction in
+            guard activeEngine == .software else { return }
             switch direction {
             case .down:
-                showInfoDrawer = true
+                showSoftwareDrawer = true
             case .up:
-                showInfoDrawer = false
+                showSoftwareDrawer = false
             default:
                 break
             }
         }
-        .onExitCommand(perform: (showInfoDrawer || activeEngine == .software || isLoading || errorMessage != nil) ? {
-            if showInfoDrawer {
-                showInfoDrawer = false
+        .onExitCommand(perform: shouldInterceptExit ? {
+            if isCountdownVisible {
+                cancelNextCountdown(dismissedByUser: true)
+            } else if activeEngine == .software && showSoftwareDrawer {
+                showSoftwareDrawer = false
             } else {
                 dismiss()
             }
@@ -108,10 +184,18 @@ struct PlaybackContainerView: View {
         .onAppear {
             activeEngine = auth.preferredEngine
             activeMediaId = target.id
+            activeShowTitle = target.showTitle ?? target.title
+            activeEpisodeTitle = target.episodeTitle ?? ""
+            activeSubtitle = target.subtitle
+            activeArtworkURL = target.artworkURL
+            activeDurationText = target.durationText
+            softwareDrawerTab = (target.kind == "live" && (target.cameras?.count ?? 0) > 1) || !playlist.isEmpty ? .episodes : .info
+            syncPanelState()
             HistoryStore.shared.record(target: target)
             Task { await resolveAndPlay(mediaId: target.id) }
         }
         .onDisappear {
+            stopCountdownTimer()
             if !playbackReady,
                let sessionId = resolvedSessionId,
                let cookie = auth.cookieHeader {
@@ -122,134 +206,61 @@ struct PlaybackContainerView: View {
         }
     }
 
-    private var infoDrawer: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .center, spacing: 28) {
-                // Left: 16:9 episode artwork
-                ZStack {
-                    AppTheme.cardFallback
-                    if let raw = target.artworkURL, let url = URL(string: normalizeURL(raw)) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                            default:
-                                Image(systemName: target.kind == "live" ? "dot.radiowaves.left.and.right" : "film")
-                                    .font(.title2)
-                                    .foregroundStyle(.white.opacity(0.3))
-                            }
-                        }
-                    } else {
-                        Image(systemName: target.kind == "live" ? "dot.radiowaves.left.and.right" : "film")
-                            .font(.title2)
-                            .foregroundStyle(.white.opacity(0.3))
-                    }
+    private var shouldInterceptExit: Bool {
+        isCountdownVisible || (activeEngine == .software && showSoftwareDrawer) || activeEngine == .software || isLoading || errorMessage != nil
+    }
+
+    private var softwareInfoDrawer: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                if target.kind == "live", (target.cameras?.count ?? 0) > 1 {
+                    drawerTabButton(title: "机位", tab: .episodes)
+                } else if !playlist.isEmpty {
+                    drawerTabButton(title: "分集", tab: .episodes)
                 }
-                .frame(width: 240, height: 135)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                )
+                drawerTabButton(title: "简介", tab: .info)
 
-                // Center: Title, release date, credits balance, live technical specs
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(target.title)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
+                Spacer()
 
-                    HStack(spacing: 18) {
-                        if let subtitle = target.subtitle, !subtitle.isEmpty {
-                            Label(subtitle, systemImage: "calendar")
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.textSecondary)
-                        }
-
-                        if let balance = resolvedBalance {
-                            Label("能量剩余 \(balance)", systemImage: "bolt.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(Color.white.opacity(0.88))
-                        }
-                    }
-
-                    HStack(spacing: 10) {
-                        if let resBadge = resolutionBadge {
-                            SpecBadge(text: resBadge, highlighted: resBadge == "4K")
-                        }
-                        if let bitrateText = bitrateBadge {
-                            SpecBadge(text: bitrateText)
-                        }
-                        if let codec = liveStats.codec {
-                            SpecBadge(text: codec)
-                        }
-                        SpecBadge(text: activeEngine.shortLabel)
-                    }
-                    .padding(.top, 2)
-                }
-
-                Spacer(minLength: 24)
-
-                // Right: Capsule engine switcher + close hint
-                VStack(alignment: .trailing, spacing: 14) {
-                    HStack(spacing: 10) {
-                        ForEach(PlayerEngineType.allCases) { engine in
-                            Button {
-                                errorMessage = nil
-                                playbackReady = false
-                                activeEngine = engine
-                                auth.preferredEngine = engine
-                            } label: {
-                                Text(engine.shortLabel)
-                                    .font(.subheadline.weight(activeEngine == engine ? .semibold : .regular))
-                                    .padding(.horizontal, 6)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .tint(activeEngine == engine ? Color.white.opacity(0.32) : Color.white.opacity(0.08))
-                        }
-                    }
-
-                    Text("上滑或按返回收起")
-                        .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.45))
-                }
+                Text("上滑或按返回收起")
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.45))
             }
 
-            // Multi-camera selector for live events
-            if target.kind == "live", let cams = target.cameras, cams.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        Text("机位")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .padding(.trailing, 4)
-
-                        ForEach(cams) { cam in
-                            let selected = (activeMediaId == cam.cameraId)
-                            Button {
-                                guard !selected else { return }
-                                activeMediaId = cam.cameraId
-                                didAutoFallback = false
-                                Task { await resolveAndPlay(mediaId: cam.cameraId) }
-                            } label: {
-                                Text(cam.isMain ? "\(cam.cameraName)（主机位）" : cam.cameraName)
-                                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                                    .padding(.horizontal, 6)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .tint(selected ? Color.white.opacity(0.32) : Color.white.opacity(0.10))
-                        }
+            if softwareDrawerTab == .episodes {
+                if target.kind == "live", (target.cameras?.count ?? 0) > 1 {
+                    PlayerCamerasTabView(state: panelState) { cam in
+                        switchToCamera(cam)
                     }
-                    .padding(.vertical, 4)
+                } else if !playlist.isEmpty {
+                    PlayerEpisodesTabView(state: panelState) { ep in
+                        showSoftwareDrawer = false
+                        switchToEpisode(ep)
+                    }
+                } else {
+                    PlayerInfoTabView(state: panelState)
                 }
+            } else {
+                PlayerInfoTabView(state: panelState)
             }
         }
-        .padding(28)
+        .padding(.vertical, 20)
+        .padding(.horizontal, 12)
         .liquidGlassSurface(cornerRadius: 28)
+    }
+
+    private func drawerTabButton(title: String, tab: SoftwareDrawerTab) -> some View {
+        let selected = (softwareDrawerTab == tab)
+        return Button {
+            softwareDrawerTab = tab
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 12)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(selected ? Color.white.opacity(0.32) : Color.white.opacity(0.10))
     }
 
     private func errorOverlay(message: String) -> some View {
@@ -262,6 +273,7 @@ struct PlaybackContainerView: View {
                     Button("切换软解重试") {
                         errorMessage = nil
                         activeEngine = .software
+                        syncPanelState()
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
@@ -302,11 +314,130 @@ struct PlaybackContainerView: View {
         return nil
     }
 
+    private func syncPanelState() {
+        panelState.isLive = (target.kind == "live")
+        panelState.showTitle = activeShowTitle
+        panelState.episodeTitle = activeEpisodeTitle
+        panelState.releaseDate = activeSubtitle
+        panelState.durationText = activeDurationText
+        panelState.showDescription = target.showDescription
+        panelState.artworkURL = activeArtworkURL
+        panelState.currentMediaId = activeMediaId
+        panelState.episodes = playlist
+        panelState.cameras = target.cameras ?? []
+        panelState.balance = resolvedBalance
+        panelState.resolutionBadge = resolutionBadge
+        panelState.bitrateBadge = bitrateBadge
+        panelState.codec = liveStats.codec
+        panelState.engineLabel = activeEngine.shortLabel
+    }
+
     private func mergeStats(_ incoming: LiveStreamStats) {
         if let w = incoming.width { liveStats.width = w }
         if let h = incoming.height { liveStats.height = h }
         if let b = incoming.bitrateMbps, b > 0 { liveStats.bitrateMbps = b }
         if let c = incoming.codec { liveStats.codec = c }
+        syncPanelState()
+    }
+
+    private func switchToEpisode(_ ep: MgtvEpisodeItem) {
+        guard ep.videoId != activeMediaId else { return }
+        stopCountdownTimer()
+        nextCountdownSeconds = nil
+        nextCountdownProgress = 0
+        nextCountdownDismissed = false
+
+        activeMediaId = ep.videoId
+        activeEpisodeTitle = ep.title
+        activeSubtitle = ep.releaseDate
+        activeArtworkURL = ep.thumbnail
+        activeDurationText = ep.duration
+        didAutoFallback = false
+        syncPanelState()
+
+        let updatedTarget = PlaybackTarget(
+            id: ep.videoId,
+            kind: "vod",
+            title: "\(activeShowTitle)  \(ep.title)",
+            subtitle: ep.releaseDate,
+            artworkURL: ep.thumbnail,
+            showTitle: activeShowTitle,
+            episodeTitle: ep.title,
+            showDescription: target.showDescription,
+            durationText: ep.duration,
+            playlist: playlist
+        )
+        HistoryStore.shared.record(target: updatedTarget)
+        Task { await resolveAndPlay(mediaId: ep.videoId) }
+    }
+
+    private func switchToCamera(_ cam: MgtvCameraInfo) {
+        guard cam.cameraId != activeMediaId else { return }
+        activeMediaId = cam.cameraId
+        didAutoFallback = false
+        syncPanelState()
+        Task { await resolveAndPlay(mediaId: cam.cameraId) }
+    }
+
+    private func handleTimeUpdate(current: Double, duration: Double) {
+        guard playbackReady, !isLoading, errorMessage == nil else { return }
+        guard let next = nextEpisode, !nextCountdownDismissed else { return }
+
+        // Duration-aware ending window
+        let triggerWindow: Double?
+        if duration >= 1200 {
+            triggerWindow = 90
+        } else if duration >= 300 {
+            triggerWindow = 30
+        } else {
+            triggerWindow = nil
+        }
+
+        guard let window = triggerWindow else { return }
+        let remaining = duration - current
+        if remaining <= window && remaining >= 0 && nextCountdownSeconds == nil {
+            startNextCountdown(targetEpisode: next)
+        }
+    }
+
+    private func startNextCountdown(targetEpisode: MgtvEpisodeItem) {
+        stopCountdownTimer()
+        let total = 10
+        nextCountdownSeconds = total
+        nextCountdownProgress = 0
+        withAnimation(.linear(duration: Double(total))) {
+            nextCountdownProgress = 1.0
+        }
+
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { timer in
+            Task { @MainActor in
+                guard let current = self.nextCountdownSeconds else {
+                    timer.invalidate()
+                    return
+                }
+                if current <= 1 {
+                    timer.invalidate()
+                    self.countdownTimer = nil
+                    self.switchToEpisode(targetEpisode)
+                } else {
+                    self.nextCountdownSeconds = current - 1
+                }
+            }
+        }
+    }
+
+    private func cancelNextCountdown(dismissedByUser: Bool) {
+        stopCountdownTimer()
+        nextCountdownSeconds = nil
+        nextCountdownProgress = 0
+        if dismissedByUser {
+            nextCountdownDismissed = true
+        }
+    }
+
+    private func stopCountdownTimer() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
     }
 
     private func resolveAndPlay(mediaId: String) async {
@@ -320,12 +451,17 @@ struct PlaybackContainerView: View {
         errorMessage = nil
         playbackReady = false
         liveStats = LiveStreamStats()
+        syncPanelState()
+
+        let requestTitle = activeEpisodeTitle.isEmpty
+            ? activeShowTitle
+            : "\(activeShowTitle)  \(activeEpisodeTitle)"
 
         do {
             let res = try await APIClient.shared.resolvePlayback(
                 kind: target.kind,
                 id: mediaId,
-                title: target.title,
+                title: requestTitle,
                 cookieHeader: cookie
             )
             guard let url = URL(string: res.playbackUrl) else {
@@ -338,6 +474,7 @@ struct PlaybackContainerView: View {
             metadata = res.metadata
             resolvedURL = url
             isLoading = false
+            syncPanelState()
         } catch APIError.unauthorized {
             isLoading = false
             auth.signOut()
@@ -353,32 +490,64 @@ struct PlaybackContainerView: View {
             didAutoFallback = true
             activeEngine = .software
             errorMessage = nil
+            syncPanelState()
             return
         }
-        showInfoDrawer = true
+        if activeEngine == .software {
+            showSoftwareDrawer = true
+        }
         errorMessage = message
-    }
-
-    private func normalizeURL(_ raw: String) -> String {
-        if raw.hasPrefix("//") { return "https:\(raw)" }
-        if raw.hasPrefix("http://") { return raw.replacingOccurrences(of: "http://", with: "https://") }
-        return raw
     }
 }
 
-private struct SpecBadge: View {
-    let text: String
-    var highlighted: Bool = false
+private struct NextEpisodeCountdownButton: View {
+    let nextEpisodeTitle: String
+    let secondsLeft: Int
+    let progress: Double
+    let onPlayNow: () -> Void
+
+    @FocusState private var isFocused: Bool
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 15, weight: .semibold, design: .rounded))
-            .foregroundStyle(highlighted ? Color.black : Color.white.opacity(0.9))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .background(
-                highlighted ? Color.white : Color.white.opacity(0.14),
-                in: Capsule()
-            )
+        VStack(alignment: .trailing, spacing: 10) {
+            Text(nextEpisodeTitle)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.82))
+                .lineLimit(1)
+                .frame(maxWidth: 420, alignment: .trailing)
+
+            Button(action: onPlayNow) {
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.18))
+
+                    GeometryReader { geo in
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: max(0, geo.size.width * progress))
+                    }
+                    .clipShape(Capsule())
+
+                    HStack(spacing: 10) {
+                        Image(systemName: "forward.end.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("下一集 · \(secondsLeft)s")
+                            .font(.headline.monospacedDigit())
+                    }
+                    .foregroundStyle(progress > 0.48 ? Color.black : Color.white)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 14)
+                }
+                .fixedSize()
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(isFocused ? 0.95 : 0.28), lineWidth: isFocused ? 2.5 : 1)
+                )
+                .scaleEffect(isFocused ? 1.05 : 1.0)
+                .animation(.easeOut(duration: 0.16), value: isFocused)
+            }
+            .buttonStyle(CleanMediaButtonStyle())
+            .focused($isFocused)
+        }
     }
 }

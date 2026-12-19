@@ -7,6 +7,7 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
     let headers: [String: String]
     let onPlaybackReady: () -> Void
     let onStatsUpdate: (LiveStreamStats) -> Void
+    let onTimeUpdate: (Double, Double) -> Void
     let onError: (String) -> Void
 
     func makeUIView(context: Context) -> UIView {
@@ -41,6 +42,7 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
         Coordinator(
             onPlaybackReady: onPlaybackReady,
             onStatsUpdate: onStatsUpdate,
+            onTimeUpdate: onTimeUpdate,
             onError: onError
         )
     }
@@ -49,16 +51,19 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
         var playerLayer: KSPlayerLayer?
         private let onPlaybackReady: () -> Void
         private let onStatsUpdate: (LiveStreamStats) -> Void
+        private let onTimeUpdate: (Double, Double) -> Void
         private let onError: (String) -> Void
         private var didReportReady = false
 
         init(
             onPlaybackReady: @escaping () -> Void,
             onStatsUpdate: @escaping (LiveStreamStats) -> Void,
+            onTimeUpdate: @escaping (Double, Double) -> Void,
             onError: @escaping (String) -> Void
         ) {
             self.onPlaybackReady = onPlaybackReady
             self.onStatsUpdate = onStatsUpdate
+            self.onTimeUpdate = onTimeUpdate
             self.onError = onError
         }
 
@@ -82,6 +87,9 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
         func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
             DispatchQueue.main.async {
                 self.emitStats(from: layer)
+                if currentTime.isFinite && totalTime.isFinite && totalTime > 0 {
+                    self.onTimeUpdate(currentTime, totalTime)
+                }
             }
         }
 
