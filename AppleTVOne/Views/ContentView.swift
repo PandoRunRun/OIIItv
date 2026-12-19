@@ -20,6 +20,13 @@ struct ContentView: View {
                 TabView {
                     NavigationStack(path: $homePath) {
                         HomeView()
+                            .navigationDestination(for: ShowRoute.self) { route in
+                                ShowDetailView(
+                                    collectionId: route.collectionId,
+                                    initialTitle: route.title,
+                                    initialPoster: route.poster
+                                )
+                            }
                     }
                     .tabItem {
                         Label("首页", systemImage: "film.stack")
@@ -41,6 +48,13 @@ struct ContentView: View {
 
                     NavigationStack(path: $searchPath) {
                         SearchView()
+                            .navigationDestination(for: ShowRoute.self) { route in
+                                ShowDetailView(
+                                    collectionId: route.collectionId,
+                                    initialTitle: route.title,
+                                    initialPoster: route.poster
+                                )
+                            }
                     }
                     .tabItem {
                         Label("搜索", systemImage: "magnifyingglass")

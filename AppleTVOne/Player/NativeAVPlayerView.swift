@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import AVFoundation
+import UIKit
 
 struct LiveStreamStats: Equatable {
     var width: Int?
@@ -26,6 +27,37 @@ final class PlayerPanelState: ObservableObject {
     @Published var bitrateBadge: String?
     @Published var codec: String?
     @Published var engineLabel: String = "原生"
+
+    /// Formatted description placed inside Apple's NATIVE `简介` tab (`commonIdentifierDescription`).
+    var nativeInfoDescription: String {
+        var metaParts: [String] = []
+        if let date = releaseDate, !date.isEmpty {
+            metaParts.append(date)
+        }
+        if let duration = durationText, !duration.isEmpty {
+            metaParts.append(MgtvEpisodeItem.formatDurationString(duration))
+        }
+        if let res = resolutionBadge {
+            metaParts.append(res)
+        }
+        if let bitrate = bitrateBadge {
+            metaParts.append(bitrate)
+        }
+        if let codec {
+            metaParts.append(codec)
+        }
+        if let balance {
+            metaParts.append("能量剩余 \(balance)")
+        }
+
+        let summary = showDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let metaLine = metaParts.joined(separator: "  ·  ")
+
+        if !summary.isEmpty && !metaLine.isEmpty {
+            return "\(metaLine)\n\n\(summary)"
+        }
+        return !summary.isEmpty ? summary : metaLine
+    }
 }
 
 struct NativeAVPlayerView: UIViewControllerRepresentable {
@@ -54,6 +86,7 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         let controller = AVPlayerViewController()
         controller.showsPlaybackControls = true
         controller.allowsPictureInPicturePlayback = false
+        controller.transportBarIncludesTitleView = true
 
         let asset = AVURLAsset(
             url: url,
@@ -63,27 +96,15 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         )
         let item = AVPlayerItem(asset: asset)
 
-        // Apple tvOS HIG: Series name above scrubber, episode title below scrubber
-        var meta: [AVMetadataItem] = []
-        let titleItem = AVMutableMetadataItem()
-        titleItem.identifier = .commonIdentifierTitle
-        titleItem.value = Self.truncated(showTitle, maxLength: 36) as NSString
-        titleItem.extendedLanguageTag = "und"
-        meta.append(titleItem)
-
-        if let episodeTitle, !episodeTitle.isEmpty {
-            let subItem = AVMutableMetadataItem()
-            subItem.identifier = .commonIdentifierDescription
-            subItem.value = Self.truncated(episodeTitle, maxLength: 56) as NSString
-            subItem.extendedLanguageTag = "und"
-            meta.append(subItem)
-        }
-        item.externalMetadata = meta
-
         let player = AVPlayer(playerItem: item)
         controller.player = player
 
-        // Build native swipe-down info tabs (tvOS Info Bar)
+        context.coordinator.playerItem = item
+        context.coordinator.applyExternalMetadata(from: panelState, artworkData: nil)
+        context.coordinator.loadArtworkIfNeeded(from: panelState.artworkURL, state: panelState)
+
+        // Only add custom tabs that the system does NOT already provide natively.
+        // The system already renders a native Liquid Glass `简介` (Info) tab from `item.externalMetadata`.
         var infoControllers: [UIViewController] = []
 
         if panelState.isLive, panelState.cameras.count > 1 {
@@ -91,7 +112,7 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
                 rootView: PlayerCamerasTabView(state: panelState, onSelect: onSelectCamera)
             )
             camerasVC.title = "机位"
-            camerasVC.preferredContentSize = CGSize(width: 1920, height: 220)
+            camerasVC.preferredContentSize = CGSize(width: 1920, height: 150)
             camerasVC.view.backgroundColor = .clear
             infoControllers.append(camerasVC)
         } else if !panelState.episodes.isEmpty {
@@ -99,18 +120,10 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
                 rootView: PlayerEpisodesTabView(state: panelState, onSelect: onSelectEpisode)
             )
             episodesVC.title = "分集"
-            episodesVC.preferredContentSize = CGSize(width: 1920, height: 340)
+            episodesVC.preferredContentSize = CGSize(width: 1920, height: 356)
             episodesVC.view.backgroundColor = .clear
             infoControllers.append(episodesVC)
         }
-
-        let infoVC = UIHostingController(
-            rootView: PlayerInfoTabView(state: panelState)
-        )
-        infoVC.title = "简介"
-        infoVC.preferredContentSize = CGSize(width: 1920, height: 300)
-        infoVC.view.backgroundColor = .clear
-        infoControllers.append(infoVC)
 
         controller.customInfoViewControllers = infoControllers
 
@@ -119,7 +132,11 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        // Keep Apple's native `简介` tab live-updated with real bitrate/resolution/balance
+        context.coordinator.applyExternalMetadata(from: panelState, artworkData: context.coordinator.cachedArtworkData)
+        context.coordinator.loadArtworkIfNeeded(from: panelState.artworkURL, state: panelState)
+    }
 
     static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: Coordinator) {
         coordinator.invalidate(player: uiViewController.player)
@@ -127,13 +144,12 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         uiViewController.player = nil
     }
 
-    private static func truncated(_ raw: String, maxLength: Int) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > maxLength else { return trimmed }
-        return String(trimmed.prefix(maxLength - 1)) + "…"
-    }
-
     final class Coordinator {
+        weak var playerItem: AVPlayerItem?
+        var cachedArtworkURL: String?
+        var cachedArtworkData: Data?
+        private var lastMetadataSignature: String = ""
+
         private var statusObserver: NSKeyValueObservation?
         private var sizeObserver: NSKeyValueObservation?
         private var errorObserver: NSObjectProtocol?
@@ -157,6 +173,95 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
             self.onStatsUpdate = onStatsUpdate
             self.onTimeUpdate = onTimeUpdate
             self.onError = onError
+        }
+
+        @MainActor
+        func applyExternalMetadata(from state: PlayerPanelState, artworkData: Data?) {
+            guard let item = playerItem else { return }
+            let descText = state.nativeInfoDescription
+            let signature = "\(state.showTitle)|\(state.episodeTitle)|\(descText)|\(state.releaseDate ?? "")|\(artworkData?.count ?? 0)"
+            guard signature != lastMetadataSignature else { return }
+            lastMetadataSignature = signature
+
+            var meta: [AVMetadataItem] = []
+
+            // Title above scrubber & native Info panel heading
+            let titleItem = AVMutableMetadataItem()
+            titleItem.identifier = .commonIdentifierTitle
+            titleItem.value = Self.truncated(state.showTitle, maxLength: 40) as NSString
+            titleItem.extendedLanguageTag = "und"
+            meta.append(titleItem)
+
+            // Subtitle below scrubber (exact SDK key per AVPlayerViewController.h)
+            if !state.episodeTitle.isEmpty, state.episodeTitle != state.showTitle {
+                let subItem = AVMutableMetadataItem()
+                subItem.identifier = .iTunesMetadataTrackSubTitle
+                subItem.value = Self.truncated(state.episodeTitle, maxLength: 60) as NSString
+                subItem.extendedLanguageTag = "und"
+                meta.append(subItem)
+            }
+
+            // Native Info panel body description (includes synopsis + specs + energy balance)
+            if !descText.isEmpty {
+                let descItem = AVMutableMetadataItem()
+                descItem.identifier = .commonIdentifierDescription
+                descItem.value = descText as NSString
+                descItem.extendedLanguageTag = "und"
+                meta.append(descItem)
+            }
+
+            // Release date inside native Info panel (must be strict ISO-8601 so tvOS doesn't misparse as a number like "12185")
+            if let date = state.releaseDate, date.count == 10, date.contains("-") {
+                let dateItem = AVMutableMetadataItem()
+                dateItem.identifier = .iTunesMetadataReleaseDate
+                dateItem.value = "\(date)T00:00:00Z" as NSString
+                dateItem.extendedLanguageTag = "und"
+                meta.append(dateItem)
+            }
+
+            // Artwork inside native Info panel
+            if let artworkData {
+                let artItem = AVMutableMetadataItem()
+                artItem.identifier = .commonIdentifierArtwork
+                artItem.dataType = kCMMetadataBaseDataType_JPEG as String
+                artItem.value = artworkData as NSData
+                meta.append(artItem)
+            }
+
+            item.externalMetadata = meta
+        }
+
+        @MainActor
+        func loadArtworkIfNeeded(from rawURL: String?, state: PlayerPanelState) {
+            guard let rawURL, !rawURL.isEmpty, rawURL != cachedArtworkURL else { return }
+            let normalized: String
+            if rawURL.hasPrefix("//") {
+                normalized = "https:\(rawURL)"
+            } else if rawURL.hasPrefix("http://") {
+                normalized = rawURL.replacingOccurrences(of: "http://", with: "https://")
+            } else {
+                normalized = rawURL
+            }
+            guard let url = URL(string: normalized) else { return }
+            cachedArtworkURL = rawURL
+            Task { [weak self] in
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      let uiImage = UIImage(data: data),
+                      let jpeg = uiImage.jpegData(compressionQuality: 0.85) else {
+                    return
+                }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.cachedArtworkData = jpeg
+                    self.applyExternalMetadata(from: state, artworkData: jpeg)
+                }
+            }
+        }
+
+        private static func truncated(_ raw: String, maxLength: Int) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count > maxLength else { return trimmed }
+            return String(trimmed.prefix(maxLength - 1)) + "…"
         }
 
         func observe(player: AVPlayer, item: AVPlayerItem) {
@@ -224,10 +329,9 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
             }
 
             if let lastEvent = item.accessLog()?.events.last {
-                let indicated = lastEvent.indicatedBitrate
-                let observed = lastEvent.observedBitrate
-                let bps = indicated > 0 ? indicated : observed
-                if bps > 0 {
+                // Only use indicatedBitrate (stream manifest bitrate); observedBitrate spikes to 400+ Mbps on local buffer bursts.
+                let bps = lastEvent.indicatedBitrate
+                if bps > 0 && bps < 200_000_000 {
                     stats.bitrateMbps = (bps / 1_000_000.0 * 10.0).rounded() / 10.0
                 }
             }
@@ -271,7 +375,28 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - Shared Swipe-Down Tab Views
+// MARK: - Native Liquid Glass Background (UIKit UIGlassEffect on tvOS 26+)
+
+private struct NativeGlassPanelModifier: ViewModifier {
+    var cornerRadius: CGFloat = 28
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(tvOS 26.0, *) {
+            content
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            content
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        #else
+        content
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        #endif
+    }
+}
+
+// MARK: - Custom Info Tab Views
 
 struct PlayerEpisodesTabView: View {
     @ObservedObject var state: PlayerPanelState
@@ -282,15 +407,16 @@ struct PlayerEpisodesTabView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 28) {
+                HStack(alignment: .top, spacing: 24) {
                     ForEach(state.episodes) { ep in
                         let isCurrent = (ep.videoId == state.currentMediaId)
-                        Button {
-                            onSelect(ep)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 0) {
+                        let isFocused = (focusedEpisodeId == ep.videoId)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button {
+                                onSelect(ep)
+                            } label: {
                                 ZStack(alignment: .bottomLeading) {
-                                    AppTheme.cardFallback
+                                    Color.white.opacity(0.08)
                                     if let url = URL(string: normalizeURL(ep.thumbnail)) {
                                         AsyncImage(url: url) { phase in
                                             switch phase {
@@ -299,71 +425,73 @@ struct PlayerEpisodesTabView: View {
                                                     .resizable()
                                                     .scaledToFill()
                                             default:
-                                                Color.white.opacity(0.05)
+                                                Color.white.opacity(0.06)
                                             }
                                         }
                                     }
 
                                     if isCurrent {
-                                        Text("播放中")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(.black)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 4)
-                                            .background(Color.white, in: Capsule())
-                                            .padding(10)
-                                    }
-                                }
-                                .frame(width: 288, height: 162)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(
-                                            focusedEpisodeId == ep.videoId
-                                                ? Color.white
-                                                : (isCurrent ? Color.white.opacity(0.65) : Color.white.opacity(0.10)),
-                                            lineWidth: focusedEpisodeId == ep.videoId ? 3 : 1.5
+                                        Color.black.opacity(0.32)
+
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "waveform")
+                                                .font(.system(size: 14, weight: .bold))
+                                                .symbolEffect(.variableColor.iterative)
+                                            Text("正在播放")
+                                                .font(.system(size: 15, weight: .semibold))
+                                        }
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(Color.black.opacity(0.68), in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
                                         )
-                                )
-                                .scaleEffect(focusedEpisodeId == ep.videoId ? 1.06 : 1.0)
-                                .animation(.easeOut(duration: 0.16), value: focusedEpisodeId)
-
-                                Text(ep.title)
-                                    .font(.system(size: 19, weight: isCurrent ? .semibold : .medium))
-                                    .foregroundStyle(isCurrent ? .white : Color.white.opacity(0.86))
-                                    .lineLimit(1)
-                                    .frame(width: 288, alignment: .leading)
-                                    .padding(.top, 12)
-
-                                HStack(spacing: 10) {
-                                    if let date = ep.releaseDate, !date.isEmpty {
-                                        Text(date)
-                                    }
-                                    if let duration = ep.duration, !duration.isEmpty {
-                                        Text(duration)
+                                        .padding(10)
                                     }
                                 }
-                                .font(.system(size: 15))
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .frame(width: 288, alignment: .leading)
-                                .padding(.top, 4)
+                                .frame(width: 312, height: 175)
+                                .clipped()
                             }
+                            .buttonStyle(.card)
+                            .focused($focusedEpisodeId, equals: ep.videoId)
+
+                            Text(ep.title)
+                                .font(.system(size: 20, weight: isCurrent || isFocused ? .semibold : .medium))
+                                .foregroundStyle(isCurrent || isFocused ? .white : .white.opacity(0.86))
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .frame(width: 312, alignment: .topLeading)
+                                .padding(.top, 14)
+
+                            HStack(spacing: 12) {
+                                if let date = ep.releaseDate, !date.isEmpty {
+                                    Text(date)
+                                }
+                                if let duration = ep.formattedDuration {
+                                    Text(duration)
+                                }
+                            }
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .frame(width: 312, alignment: .leading)
+                            .padding(.top, 6)
                         }
-                        .buttonStyle(CleanMediaButtonStyle())
-                        .focused($focusedEpisodeId, equals: ep.videoId)
+                        .zIndex(isFocused ? 1 : 0)
                         .id(ep.videoId)
                     }
                 }
-                .padding(.horizontal, 60)
-                .padding(.vertical, 28)
+                .padding(.horizontal, 36)
+                .padding(.vertical, 30)
             }
+            .focusSection()
+            .defaultFocus($focusedEpisodeId, state.currentMediaId)
+            .modifier(NativeGlassPanelModifier(cornerRadius: 28))
             .onAppear {
                 let targetId = state.currentMediaId
                 guard !targetId.isEmpty else { return }
                 proxy.scrollTo(targetId, anchor: .center)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    focusedEpisodeId = targetId
-                }
             }
             .onChange(of: state.currentMediaId) { _, newId in
                 guard !newId.isEmpty else { return }
@@ -394,28 +522,31 @@ struct PlayerCamerasTabView: View {
                         onSelect(cam)
                     } label: {
                         Text(cam.isMain ? "\(cam.cameraName)（主机位）" : cam.cameraName)
-                            .font(.subheadline.weight(selected ? .semibold : .regular))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
+                            .font(.system(size: 20, weight: selected ? .semibold : .regular))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
                     .tint(selected ? Color.white.opacity(0.32) : Color.white.opacity(0.10))
                 }
             }
-            .padding(.horizontal, 60)
-            .padding(.vertical, 36)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .modifier(NativeGlassPanelModifier(cornerRadius: 28))
     }
 }
 
+/// Used only in KSPlayer software-decode fallback mode (where AVPlayerViewController's native Info tab is unavailable).
 struct PlayerInfoTabView: View {
     @ObservedObject var state: PlayerPanelState
 
     var body: some View {
-        HStack(alignment: .top, spacing: 36) {
+        HStack(alignment: .center, spacing: 36) {
             ZStack {
-                AppTheme.cardFallback
+                Color.white.opacity(0.08)
                 if let raw = state.artworkURL, let url = URL(string: normalizeURL(raw)) {
                     AsyncImage(url: url) { phase in
                         switch phase {
@@ -435,74 +566,53 @@ struct PlayerInfoTabView: View {
                         .foregroundStyle(.white.opacity(0.3))
                 }
             }
-            .frame(width: 288, height: 162)
+            .frame(width: 296, height: 166)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-            )
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(state.showTitle)
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
                 if !state.episodeTitle.isEmpty, state.episodeTitle != state.showTitle {
                     Text(state.episodeTitle)
-                        .font(.headline.weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.86))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.86))
                         .lineLimit(1)
                 }
 
                 HStack(spacing: 22) {
                     if let date = state.releaseDate, !date.isEmpty {
                         Label(date, systemImage: "calendar")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.textSecondary)
                     }
-
                     if let duration = state.durationText, !duration.isEmpty {
-                        Label(duration, systemImage: "clock")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.textSecondary)
+                        Label(MgtvEpisodeItem.formatDurationString(duration), systemImage: "clock")
                     }
-
                     if let balance = state.balance {
                         Label("能量剩余 \(balance)", systemImage: "bolt.fill")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Color.white.opacity(0.92))
+                            .foregroundStyle(.white)
                     }
                 }
-
-                HStack(spacing: 10) {
-                    if let res = state.resolutionBadge {
-                        PlayerSpecBadge(text: res, highlighted: res == "4K")
-                    }
-                    if let bitrate = state.bitrateBadge {
-                        PlayerSpecBadge(text: bitrate)
-                    }
-                    if let codec = state.codec {
-                        PlayerSpecBadge(text: codec)
-                    }
-                    PlayerSpecBadge(text: state.engineLabel)
-                }
-                .padding(.top, 2)
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
                 if let desc = state.showDescription, !desc.isEmpty {
                     Text(desc)
-                        .font(.callout)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(3)
-                        .frame(maxWidth: 1100, alignment: .leading)
-                        .padding(.top, 4)
+                        .frame(maxWidth: 1120, alignment: .leading)
                 }
             }
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 60)
-        .padding(.vertical, 32)
+        .padding(.horizontal, 36)
+        .padding(.vertical, 26)
+        .modifier(NativeGlassPanelModifier(cornerRadius: 28))
+        .padding(.horizontal, 44)
+        .padding(.vertical, 8)
     }
 
     private func normalizeURL(_ raw: String) -> String {

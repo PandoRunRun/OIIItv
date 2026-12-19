@@ -38,7 +38,7 @@ struct PlaybackContainerView: View {
 
     private enum SoftwareDrawerTab: String, CaseIterable {
         case episodes = "分集"
-        case info = "简介"
+        case info = "详情"
     }
 
     private var playlist: [MgtvEpisodeItem] {
@@ -218,7 +218,7 @@ struct PlaybackContainerView: View {
                 } else if !playlist.isEmpty {
                     drawerTabButton(title: "分集", tab: .episodes)
                 }
-                drawerTabButton(title: "简介", tab: .info)
+                drawerTabButton(title: "详情", tab: .info)
 
                 Spacer()
 

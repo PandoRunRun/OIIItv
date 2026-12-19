@@ -98,6 +98,27 @@ struct MgtvEpisodeItem: Decodable, Identifiable, Hashable {
     let duration: String?
     let releaseDate: String?
     let isIntact: String?
+
+    /// Converts raw Mango durations like "82:38" or "104:22" into human-readable "1:22:38" / "1:44:22".
+    var formattedDuration: String? {
+        guard let raw = duration?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return Self.formatDurationString(raw)
+    }
+
+    static func formatDurationString(_ raw: String) -> String {
+        let parts = raw.split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 else { return raw }
+        let totalMinutes = parts[0]
+        let seconds = parts[1]
+        if totalMinutes >= 60 {
+            let hours = totalMinutes / 60
+            let mins = totalMinutes % 60
+            return String(format: "%d:%02d:%02d", hours, mins, seconds)
+        }
+        return String(format: "%d:%02d", totalMinutes, seconds)
+    }
 }
 
 struct MgtvLiveResponse: Decodable {
@@ -194,6 +215,12 @@ enum PlayerEngineType: String, CaseIterable, Identifiable {
         case .software: return "软解"
         }
     }
+}
+
+struct ShowRoute: Hashable {
+    let collectionId: String
+    let title: String
+    let poster: String?
 }
 
 struct PlaybackTarget: Identifiable, Hashable {

@@ -74,8 +74,8 @@ private struct HistoryCardButton: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: action) {
                 ZStack {
                     AppTheme.cardFallback
                     if let raw = item.thumbnail, let url = URL(string: normalizeURL(raw)) {
@@ -98,41 +98,26 @@ private struct HistoryCardButton: View {
                     }
                 }
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            isFocused ? Color.white.opacity(0.9) : Color.white.opacity(0.08),
-                            lineWidth: isFocused ? 3 : 1
-                        )
-                )
-                .shadow(
-                    color: Color.black.opacity(isFocused ? 0.6 : 0.2),
-                    radius: isFocused ? 20 : 8,
-                    x: 0,
-                    y: isFocused ? 12 : 4
-                )
-                .scaleEffect(isFocused ? 1.06 : 1.0)
-                .animation(.easeOut(duration: 0.16), value: isFocused)
-
-                MarqueeTitleView(
-                    text: item.title,
-                    isActive: isFocused,
-                    containerWidth: 360
-                )
-                .padding(.horizontal, 8)
-                .padding(.top, 16)
-
-                Text(subtitleText)
-                    .font(.caption)
-                    .foregroundStyle(isFocused ? Color.white.opacity(0.78) : AppTheme.textSecondary)
-                    .frame(height: 22, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 4)
+                .clipped()
             }
+            .buttonStyle(.card)
+            .focused($isFocused)
+
+            MarqueeTitleView(
+                text: item.title,
+                isActive: isFocused,
+                containerWidth: 360
+            )
+            .padding(.horizontal, 8)
+            .padding(.top, 18)
+
+            Text(subtitleText)
+                .font(.caption)
+                .foregroundStyle(isFocused ? Color.white.opacity(0.78) : AppTheme.textSecondary)
+                .frame(height: 22, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
         }
-        .buttonStyle(CleanMediaButtonStyle())
-        .focused($isFocused)
         .zIndex(isFocused ? 1 : 0)
     }
 

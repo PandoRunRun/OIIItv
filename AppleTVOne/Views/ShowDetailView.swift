@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct ShowDetailView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     let collectionId: String
@@ -207,13 +206,6 @@ struct ShowDetailView: View {
         .fullScreenCover(item: $activeTarget) { target in
             PlaybackContainerView(target: target)
         }
-        .onExitCommand {
-            if activeTarget != nil {
-                activeTarget = nil
-            } else {
-                dismiss()
-            }
-        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && activeTarget == nil && focusedEpisodeId == nil {
                 focusedEpisodeId = displayedEpisodes.first?.videoId
@@ -262,8 +254,8 @@ private struct EpisodeCardButton: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: action) {
                 ZStack {
                     AppTheme.cardFallback
                     if let url = URL(string: normalizeURL(episode.thumbnail)) {
@@ -277,41 +269,31 @@ private struct EpisodeCardButton: View {
                     }
                 }
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            isFocused ? Color.white.opacity(0.9) : Color.white.opacity(0.08),
-                            lineWidth: isFocused ? 3 : 1
-                        )
-                )
-                .shadow(
-                    color: Color.black.opacity(isFocused ? 0.6 : 0.2),
-                    radius: isFocused ? 20 : 8,
-                    x: 0,
-                    y: isFocused ? 12 : 4
-                )
-                .scaleEffect(isFocused ? 1.06 : 1.0)
-                .animation(.easeOut(duration: 0.16), value: isFocused)
-
-                MarqueeTitleView(
-                    text: displayTitle,
-                    isActive: isFocused,
-                    containerWidth: 360
-                )
-                .padding(.horizontal, 8)
-                .padding(.top, 16)
-
-                Text((episode.releaseDate?.isEmpty == false ? episode.releaseDate! : " "))
-                    .font(.caption)
-                    .foregroundStyle(isFocused ? Color.white.opacity(0.78) : AppTheme.textSecondary)
-                    .frame(height: 22, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 4)
+                .clipped()
             }
+            .buttonStyle(.card)
+            .focused($isFocused)
+
+            MarqueeTitleView(
+                text: displayTitle,
+                isActive: isFocused,
+                containerWidth: 360
+            )
+            .padding(.horizontal, 8)
+            .padding(.top, 18)
+
+            HStack(spacing: 10) {
+                Text((episode.releaseDate?.isEmpty == false ? episode.releaseDate! : " "))
+                if let duration = episode.formattedDuration {
+                    Text(duration)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(isFocused ? Color.white.opacity(0.78) : AppTheme.textSecondary)
+            .frame(height: 22, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
         }
-        .buttonStyle(CleanMediaButtonStyle())
-        .focused($isFocused)
         .zIndex(isFocused ? 1 : 0)
     }
 

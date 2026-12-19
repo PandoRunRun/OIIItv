@@ -85,22 +85,59 @@ struct LandscapeShowCardLink: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        NavigationLink {
-            ShowDetailView(
-                collectionId: collectionId,
-                initialTitle: title,
-                initialPoster: detailPoster
+        VStack(alignment: .leading, spacing: 0) {
+            NavigationLink(value: ShowRoute(collectionId: collectionId, title: title, poster: detailPoster)) {
+                LandscapeCardArtwork(imageURL: imageURL)
+            }
+            .buttonStyle(.card)
+            .focused($isFocused)
+
+            MarqueeTitleView(
+                text: title,
+                isActive: isFocused,
+                containerWidth: LandscapeCardContent.cardWidth - 16
             )
-        } label: {
-            LandscapeCardContent(
-                title: title,
-                imageURL: imageURL,
-                isFocused: isFocused
-            )
+            .padding(.horizontal, 8)
+            .padding(.top, 18)
+            .padding(.bottom, 6)
         }
-        .buttonStyle(CleanMediaButtonStyle())
-        .focused($isFocused)
+        .frame(width: LandscapeCardContent.cardWidth, alignment: .leading)
         .zIndex(isFocused ? 1 : 0)
+    }
+}
+
+private struct LandscapeCardArtwork: View {
+    let imageURL: String?
+
+    var body: some View {
+        ZStack {
+            AppTheme.cardFallback
+
+            if let imageURL, let url = URL(string: normalizeURL(imageURL)) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    case .failure:
+                        Image(systemName: "film")
+                            .font(.title)
+                            .foregroundStyle(.white.opacity(0.25))
+                    default:
+                        Color.white.opacity(0.04)
+                    }
+                }
+            }
+        }
+        .frame(width: LandscapeCardContent.cardWidth, height: LandscapeCardContent.cardHeight)
+        .clipped()
+    }
+
+    private func normalizeURL(_ raw: String) -> String {
+        if raw.hasPrefix("//") { return "https:\(raw)" }
+        if raw.hasPrefix("http://") { return raw.replacingOccurrences(of: "http://", with: "https://") }
+        return raw
     }
 }
 
