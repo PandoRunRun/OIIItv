@@ -22,6 +22,7 @@ final class PlayerPanelState: ObservableObject {
     @Published var currentMediaId: String = ""
     @Published var episodes: [MgtvEpisodeItem] = []
     @Published var cameras: [MgtvCameraInfo] = []
+    @Published var tvChannels: [MusicTvChannelItem] = []
     @Published var balance: Int?
     @Published var resolutionBadge: String?
     @Published var bitrateBadge: String?
@@ -68,6 +69,7 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
     let panelState: PlayerPanelState
     let onSelectEpisode: (MgtvEpisodeItem) -> Void
     let onSelectCamera: (MgtvCameraInfo) -> Void
+    let onSelectTvChannel: (MusicTvChannelItem) -> Void
     let onPlaybackReady: () -> Void
     let onStatsUpdate: (LiveStreamStats) -> Void
     let onTimeUpdate: (Double, Double) -> Void
@@ -88,12 +90,10 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         controller.allowsPictureInPicturePlayback = false
         controller.transportBarIncludesTitleView = true
 
-        let asset = AVURLAsset(
-            url: url,
-            options: [
-                "AVURLAssetHTTPHeaderFieldsKey": headers,
-            ]
-        )
+        let assetOptions: [String: Any]? = headers.isEmpty
+            ? nil
+            : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+        let asset = AVURLAsset(url: url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)
 
         let player = AVPlayer(playerItem: item)
@@ -107,7 +107,15 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
         // The system already renders a native Liquid Glass `简介` (Info) tab from `item.externalMetadata`.
         var infoControllers: [UIViewController] = []
 
-        if panelState.isLive, panelState.cameras.count > 1 {
+        if panelState.isLive, panelState.tvChannels.count > 1 {
+            let tvVC = UIHostingController(
+                rootView: PlayerTvChannelsTabView(state: panelState, onSelect: onSelectTvChannel)
+            )
+            tvVC.title = "频道"
+            tvVC.preferredContentSize = CGSize(width: 1920, height: 320)
+            tvVC.view.backgroundColor = .clear
+            infoControllers.append(tvVC)
+        } else if panelState.isLive, panelState.cameras.count > 1 {
             let camerasVC = UIHostingController(
                 rootView: PlayerCamerasTabView(state: panelState, onSelect: onSelectCamera)
             )
@@ -377,7 +385,7 @@ struct NativeAVPlayerView: UIViewControllerRepresentable {
 
 // MARK: - Native Liquid Glass Background (UIKit UIGlassEffect on tvOS 26+)
 
-private struct NativeGlassPanelModifier: ViewModifier {
+struct NativeGlassPanelModifier: ViewModifier {
     var cornerRadius: CGFloat = 28
 
     func body(content: Content) -> some View {
@@ -506,6 +514,90 @@ struct PlayerEpisodesTabView: View {
         if raw.hasPrefix("//") { return "https:\(raw)" }
         if raw.hasPrefix("http://") { return raw.replacingOccurrences(of: "http://", with: "https://") }
         return raw
+    }
+}
+
+struct PlayerTvChannelsTabView: View {
+    @ObservedObject var state: PlayerPanelState
+    let onSelect: (MusicTvChannelItem) -> Void
+
+    @FocusState private var focusedChannelId: String?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 24) {
+                    ForEach(state.tvChannels) { ch in
+                        let isCurrent = (ch.id == state.currentMediaId)
+                        let isFocused = (focusedChannelId == ch.id)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button {
+                                onSelect(ch)
+                            } label: {
+                                ZStack(alignment: .bottomLeading) {
+                                    Color.white.opacity(0.08)
+                                    if let assetName = ch.localAssetName {
+                                        Image(assetName)
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else if let url = URL(string: ch.artworkUrl) {
+                                        AsyncImage(url: url) { phase in
+                                            if case .success(let image) = phase {
+                                                image.resizable().scaledToFill()
+                                            }
+                                        }
+                                    }
+
+                                    if isCurrent {
+                                        Color.black.opacity(0.32)
+
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "waveform")
+                                                .font(.system(size: 14, weight: .bold))
+                                                .symbolEffect(.variableColor.iterative)
+                                            Text("正在播放")
+                                                .font(.system(size: 15, weight: .semibold))
+                                        }
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(Color.black.opacity(0.68), in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                                        )
+                                        .padding(10)
+                                    }
+                                }
+                                .frame(width: 312, height: 175)
+                                .clipped()
+                            }
+                            .buttonStyle(.card)
+                            .focused($focusedChannelId, equals: ch.id)
+
+                            Text(ch.name)
+                                .font(.system(size: 20, weight: isCurrent || isFocused ? .semibold : .medium))
+                                .foregroundStyle(isCurrent || isFocused ? .white : .white.opacity(0.86))
+                                .lineLimit(1)
+                                .frame(width: 312, alignment: .leading)
+                                .padding(.top, 14)
+                        }
+                        .zIndex(isFocused ? 1 : 0)
+                        .id(ch.id)
+                    }
+                }
+                .padding(.horizontal, 36)
+                .padding(.vertical, 30)
+            }
+            .focusSection()
+            .defaultFocus($focusedChannelId, state.currentMediaId)
+            .modifier(NativeGlassPanelModifier(cornerRadius: 28))
+            .onAppear {
+                if !state.currentMediaId.isEmpty {
+                    proxy.scrollTo(state.currentMediaId, anchor: .center)
+                }
+            }
+        }
     }
 }
 

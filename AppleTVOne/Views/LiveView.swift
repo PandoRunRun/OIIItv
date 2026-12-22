@@ -2,71 +2,56 @@ import SwiftUI
 
 struct LiveView: View {
     @State private var events: [MgtvLiveEvent] = []
-    @State private var channels: [MgtvLiveChannel] = []
-    @State private var isLoading = true
-    @State private var errorMessage: String?
+    @State private var mgtvChannels: [MgtvLiveChannel] = []
+    @State private var tvChannels: [MusicTvChannelItem] = LiveDirectoryDefaults.tvChannels
+    @State private var radioGroups: [RadioStationGroup] = LiveDirectoryDefaults.radioGroups
+    @State private var isLoadingMgtv = true
     @State private var activeTarget: PlaybackTarget?
+    @State private var activeRadioRequest: RadioPlaybackRequest?
 
-    private let columns = Array(
+    private let videoColumns = Array(
         repeating: GridItem(.flexible(), spacing: 36, alignment: .top),
         count: 3
     )
+
+    private var allRadioStations: [RadioStationItem] {
+        radioGroups.flatMap { $0.stations }
+    }
 
     var body: some View {
         ZStack {
             AppTheme.canvas.ignoresSafeArea()
 
-            if isLoading {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
-            } else if let errorMessage {
-                VStack(spacing: 16) {
-                    Text(errorMessage)
-                        .foregroundStyle(AppTheme.textSecondary)
-                    Button("重试") {
-                        Task { await loadLive(forceRefresh: true) }
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 52) {
+                    // Header
+                    HStack {
+                        Text("直播与广播")
+                            .font(.largeTitle.weight(.bold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Button {
+                            Task { await loadAll(forceRefresh: true) }
+                        } label: {
+                            Label("刷新", systemImage: "arrow.clockwise")
+                                .font(.callout.weight(.medium))
+                                .padding(.horizontal, 6)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                }
-            } else if events.isEmpty && channels.isEmpty {
-                VStack(spacing: 16) {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 48, weight: .light))
-                        .foregroundStyle(.white.opacity(0.28))
-                    Text("当前暂无直播内容")
-                        .font(.title3.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.88))
-                    Text("开播后将自动显示在此页面，也可手动刷新。")
-                        .font(.callout)
-                        .foregroundStyle(AppTheme.textSecondary)
-                    Button("刷新") {
-                        Task { await loadLive(forceRefresh: true) }
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .padding(.top, 8)
-                }
-            } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 44) {
-                        HStack {
+                    .padding(.horizontal, 60)
+                    .padding(.top, 36)
+
+                    // 1. Mango live events (only shown when active/upcoming exist)
+                    if !events.isEmpty {
+                        VStack(alignment: .leading, spacing: 20) {
                             Text("正在直播与预告")
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.95))
-                            Spacer()
-                            Button("刷新") {
-                                Task { await loadLive(forceRefresh: true) }
-                            }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
-                        }
-                        .padding(.horizontal, 60)
-                        .padding(.top, 32)
+                                .padding(.horizontal, 60)
 
-                        if !events.isEmpty {
-                            LazyVGrid(columns: columns, alignment: .leading, spacing: 40) {
+                            LazyVGrid(columns: videoColumns, alignment: .leading, spacing: 40) {
                                 ForEach(events) { event in
                                     LiveEventCardButton(event: event) {
                                         activeTarget = PlaybackTarget(
@@ -82,68 +67,229 @@ struct LiveView: View {
                             }
                             .padding(.horizontal, 60)
                         }
+                        .focusSection()
+                    }
 
-                        if !channels.isEmpty {
-                            VStack(alignment: .leading, spacing: 20) {
-                                Text("电视频道")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .padding(.horizontal, 60)
+                    // 2. Music TV Channels (16:9 clean official covers)
+                    if !tvChannels.isEmpty {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Text("音乐电视频道")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.95))
+                                .padding(.horizontal, 60)
 
-                                LazyVGrid(columns: columns, alignment: .leading, spacing: 32) {
-                                    ForEach(channels) { channel in
-                                        LiveChannelCardButton(channel: channel) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 36) {
+                                    ForEach(tvChannels) { channel in
+                                        MusicTvChannelCardButton(channel: channel) {
                                             activeTarget = PlaybackTarget(
                                                 id: channel.id,
                                                 kind: "live",
                                                 title: channel.name,
                                                 subtitle: nil,
-                                                artworkURL: nil
+                                                artworkURL: channel.artworkUrl,
+                                                showTitle: channel.name,
+                                                episodeTitle: nil,
+                                                directStreamURL: channel.streamUrl,
+                                                tvChannels: tvChannels
                                             )
                                         }
                                     }
                                 }
                                 .padding(.horizontal, 60)
+                                .padding(.vertical, 20)
                             }
+                            .focusSection()
                         }
                     }
-                    .padding(.bottom, 60)
+
+                    // 3. Radio Groups (1:1 square artwork cards matching Apple Music)
+                    ForEach(radioGroups) { group in
+                        VStack(alignment: .leading, spacing: 18) {
+                            Text(group.title)
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.95))
+                                .padding(.horizontal, 60)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 32) {
+                                    ForEach(group.stations) { station in
+                                        RadioStationCardButton(station: station) {
+                                            activeRadioRequest = RadioPlaybackRequest(
+                                                initialStation: station,
+                                                allStations: allRadioStations
+                                            )
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 60)
+                                .padding(.vertical, 20)
+                            }
+                            .focusSection()
+                        }
+                    }
+
+                    // 4. Mango TV channels (if available)
+                    if !mgtvChannels.isEmpty {
+                        VStack(alignment: .leading, spacing: 20) {
+                            Text("芒果电视频道")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.horizontal, 60)
+
+                            LazyVGrid(columns: videoColumns, alignment: .leading, spacing: 32) {
+                                ForEach(mgtvChannels) { channel in
+                                    LiveChannelCardButton(channel: channel) {
+                                        activeTarget = PlaybackTarget(
+                                            id: channel.id,
+                                            kind: "live",
+                                            title: channel.name,
+                                            subtitle: nil,
+                                            artworkURL: nil
+                                        )
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 60)
+                        }
+                        .focusSection()
+                    } else if isLoadingMgtv {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                                .tint(.white.opacity(0.6))
+                            Text("正在同步芒果直播场次…")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                        .padding(.horizontal, 60)
+                    }
                 }
+                .padding(.bottom, 80)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .fullScreenCover(item: $activeTarget) { target in
             PlaybackContainerView(target: target)
         }
+        .fullScreenCover(item: $activeRadioRequest) { request in
+            RadioNowPlayingView(request: request)
+        }
         .task {
-            await loadLive(forceRefresh: false)
+            await loadAll(forceRefresh: false)
         }
     }
 
-    private func loadLive(forceRefresh: Bool) async {
-        isLoading = true
-        errorMessage = nil
+    private func loadAll(forceRefresh: Bool) async {
+        isLoadingMgtv = true
+        async let directoryTask = APIClient.shared.fetchLiveDirectory()
+        async let eventsTask = try? APIClient.shared.fetchLiveEvents(includeUpcoming: true, forceRefresh: forceRefresh)
+        async let channelsTask = try? APIClient.shared.fetchLiveChannels()
 
-        async let eventsTask = APIClient.shared.fetchLiveEvents(includeUpcoming: true, forceRefresh: forceRefresh)
-        async let channelsTask = APIClient.shared.fetchLiveChannels()
+        let dir = await directoryTask
+        tvChannels = dir.tvChannels
+        radioGroups = dir.radioGroups
 
-        do {
-            let (loadedEvents, loadedChannels) = try await (eventsTask, channelsTask)
+        if let loadedEvents = await eventsTask {
             events = loadedEvents
-            channels = loadedChannels
-        } catch {
-            // Try graceful partial fallback
-            if let fallbackEvents = try? await APIClient.shared.fetchLiveEvents(includeUpcoming: true, forceRefresh: forceRefresh) {
-                events = fallbackEvents
-                channels = []
-            } else if let fallbackChannels = try? await APIClient.shared.fetchLiveChannels() {
-                events = []
-                channels = fallbackChannels
-            } else {
-                errorMessage = error.localizedDescription
-            }
         }
-        isLoading = false
+        if let loadedChannels = await channelsTask {
+            mgtvChannels = loadedChannels
+        }
+        isLoadingMgtv = false
+    }
+}
+
+private struct MusicTvChannelCardButton: View {
+    let channel: MusicTvChannelItem
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: action) {
+                ZStack {
+                    AppTheme.cardFallback
+                    if let assetName = channel.localAssetName {
+                        Image(assetName)
+                            .resizable()
+                            .scaledToFill()
+                    } else if let url = URL(string: channel.artworkUrl) {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            default:
+                                Image(systemName: "tv")
+                                    .font(.title)
+                                    .foregroundStyle(.white.opacity(0.28))
+                            }
+                        }
+                    }
+                }
+                .frame(width: 400, height: 225)
+                .clipped()
+            }
+            .buttonStyle(.card)
+            .focused($isFocused)
+
+            MarqueeTitleView(
+                text: channel.name,
+                isActive: isFocused,
+                containerWidth: 384
+            )
+            .padding(.horizontal, 8)
+            .padding(.top, 16)
+        }
+        .frame(width: 400, alignment: .leading)
+        .zIndex(isFocused ? 1 : 0)
+    }
+}
+
+private struct RadioStationCardButton: View {
+    let station: RadioStationItem
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: action) {
+                ZStack {
+                    AppTheme.cardFallback
+                    if let url = URL(string: station.artworkUrl) {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            default:
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .font(.title)
+                                    .foregroundStyle(.white.opacity(0.28))
+                            }
+                        }
+                    }
+                }
+                .frame(width: 248, height: 248)
+                .clipped()
+            }
+            .buttonStyle(.card)
+            .focused($isFocused)
+
+            Text(station.name)
+                .font(.system(size: 22, weight: isFocused ? .semibold : .medium))
+                .foregroundStyle(isFocused ? .white : .white.opacity(0.88))
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.top, 16)
+        }
+        .frame(width: 248, alignment: .leading)
+        .zIndex(isFocused ? 1 : 0)
     }
 }
 

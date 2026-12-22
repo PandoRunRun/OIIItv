@@ -18,6 +18,7 @@ struct PlaybackContainerView: View {
 
     @State private var didAutoFallback = false
     @State private var playbackReady = false
+    @State private var isPlayerBuffering = false
     @State private var resolvedURL: URL?
     @State private var resolvedSessionId: String?
     @State private var resolvedBalance: Int?
@@ -58,6 +59,15 @@ struct PlaybackContainerView: View {
         nextCountdownSeconds != nil && nextEpisode != nil && !isLoading && errorMessage == nil
     }
 
+    private var isDirectStream: Bool {
+        target.directStreamURL != nil
+    }
+
+    private var streamHeaders: [String: String] {
+        // Only Mango CDN streams require AptvPlayer UA; direct HLS music TV streams use default headers.
+        isDirectStream ? [:] : APIClient.cdnPlaybackHeaders
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -70,7 +80,7 @@ struct PlaybackContainerView: View {
                             url: url,
                             showTitle: activeShowTitle,
                             episodeTitle: activeEpisodeTitle.isEmpty ? nil : activeEpisodeTitle,
-                            headers: APIClient.cdnPlaybackHeaders,
+                            headers: streamHeaders,
                             panelState: panelState,
                             onSelectEpisode: { ep in
                                 switchToEpisode(ep)
@@ -78,8 +88,12 @@ struct PlaybackContainerView: View {
                             onSelectCamera: { cam in
                                 switchToCamera(cam)
                             },
+                            onSelectTvChannel: { ch in
+                                switchToTvChannel(ch)
+                            },
                             onPlaybackReady: {
                                 playbackReady = true
+                                isPlayerBuffering = false
                                 errorMessage = nil
                             },
                             onStatsUpdate: { stats in
@@ -96,10 +110,14 @@ struct PlaybackContainerView: View {
                         SoftwareKSPlayerView(
                             url: url,
                             title: activeShowTitle,
-                            headers: APIClient.cdnPlaybackHeaders,
+                            headers: streamHeaders,
                             onPlaybackReady: {
                                 playbackReady = true
+                                isPlayerBuffering = false
                                 errorMessage = nil
+                            },
+                            onBufferingChange: { buffering in
+                                isPlayerBuffering = buffering
                             },
                             onStatsUpdate: { stats in
                                 mergeStats(stats)
@@ -153,6 +171,10 @@ struct PlaybackContainerView: View {
                 ProgressView("正在解析")
                     .controlSize(.large)
                     .tint(.white)
+            } else if (!playbackReady || isPlayerBuffering), errorMessage == nil {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
             }
 
             if let errorMessage, !isLoading {
@@ -161,8 +183,7 @@ struct PlaybackContainerView: View {
         }
         .animation(.easeOut(duration: 0.24), value: showSoftwareDrawer)
         .animation(.easeOut(duration: 0.24), value: isCountdownVisible)
-        .onMoveCommand { direction in
-            guard activeEngine == .software else { return }
+        .modifier(SoftwareMoveCommandModifier(enabled: activeEngine == .software) { direction in
             switch direction {
             case .down:
                 showSoftwareDrawer = true
@@ -171,7 +192,7 @@ struct PlaybackContainerView: View {
             default:
                 break
             }
-        }
+        })
         .onExitCommand(perform: shouldInterceptExit ? {
             if isCountdownVisible {
                 cancelNextCountdown(dismissedByUser: true)
@@ -182,17 +203,30 @@ struct PlaybackContainerView: View {
             }
         } : nil)
         .onAppear {
-            activeEngine = auth.preferredEngine
+            // Route all live video streams (Music TV + Mango HLG live) through KSPlayer
+            // for disguised .jpeg HLS segment support, HLG compatibility, and D-pad Down drawer control.
+            activeEngine = (target.kind == "live") ? .software : auth.preferredEngine
             activeMediaId = target.id
             activeShowTitle = target.showTitle ?? target.title
-            activeEpisodeTitle = target.episodeTitle ?? ""
+            activeEpisodeTitle = target.episodeTitle ?? (target.subtitle ?? "")
             activeSubtitle = target.subtitle
             activeArtworkURL = target.artworkURL
             activeDurationText = target.durationText
-            softwareDrawerTab = (target.kind == "live" && (target.cameras?.count ?? 0) > 1) || !playlist.isEmpty ? .episodes : .info
+            softwareDrawerTab = (target.kind == "live" && ((target.cameras?.count ?? 0) > 1 || (target.tvChannels?.count ?? 0) > 1)) || !playlist.isEmpty ? .episodes : .info
             syncPanelState()
             HistoryStore.shared.record(target: target)
-            Task { await resolveAndPlay(mediaId: target.id) }
+            if let direct = target.directStreamURL, let directURL = URL(string: direct) {
+                resolvedSessionId = nil
+                resolvedBalance = nil
+                resolvedURL = directURL
+                playbackReady = false
+                isPlayerBuffering = true
+                isLoading = false
+                errorMessage = nil
+                syncPanelState()
+            } else {
+                Task { await resolveAndPlay(mediaId: target.id) }
+            }
         }
         .onDisappear {
             stopCountdownTimer()
@@ -213,7 +247,9 @@ struct PlaybackContainerView: View {
     private var softwareInfoDrawer: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
-                if target.kind == "live", (target.cameras?.count ?? 0) > 1 {
+                if target.kind == "live", (target.tvChannels?.count ?? 0) > 1 {
+                    drawerTabButton(title: "频道", tab: .episodes)
+                } else if target.kind == "live", (target.cameras?.count ?? 0) > 1 {
                     drawerTabButton(title: "机位", tab: .episodes)
                 } else if !playlist.isEmpty {
                     drawerTabButton(title: "分集", tab: .episodes)
@@ -228,7 +264,12 @@ struct PlaybackContainerView: View {
             }
 
             if softwareDrawerTab == .episodes {
-                if target.kind == "live", (target.cameras?.count ?? 0) > 1 {
+                if target.kind == "live", (target.tvChannels?.count ?? 0) > 1 {
+                    PlayerTvChannelsTabView(state: panelState) { ch in
+                        showSoftwareDrawer = false
+                        switchToTvChannel(ch)
+                    }
+                } else if target.kind == "live", (target.cameras?.count ?? 0) > 1 {
                     PlayerCamerasTabView(state: panelState) { cam in
                         switchToCamera(cam)
                     }
@@ -325,6 +366,7 @@ struct PlaybackContainerView: View {
         panelState.currentMediaId = activeMediaId
         panelState.episodes = playlist
         panelState.cameras = target.cameras ?? []
+        panelState.tvChannels = target.tvChannels ?? []
         panelState.balance = resolvedBalance
         panelState.resolutionBadge = resolutionBadge
         panelState.bitrateBadge = bitrateBadge
@@ -377,6 +419,23 @@ struct PlaybackContainerView: View {
         didAutoFallback = false
         syncPanelState()
         Task { await resolveAndPlay(mediaId: cam.cameraId) }
+    }
+
+    private func switchToTvChannel(_ ch: MusicTvChannelItem) {
+        guard ch.id != activeMediaId, let url = URL(string: ch.streamUrl) else { return }
+        activeMediaId = ch.id
+        activeShowTitle = ch.name
+        activeEpisodeTitle = ""
+        activeSubtitle = nil
+        activeArtworkURL = ch.artworkUrl
+        didAutoFallback = false
+        playbackReady = false
+        isPlayerBuffering = true
+        errorMessage = nil
+        liveStats = LiveStreamStats()
+        resolvedURL = url
+        isLoading = false
+        syncPanelState()
     }
 
     private func handleTimeUpdate(current: Double, duration: Double) {
@@ -497,6 +556,19 @@ struct PlaybackContainerView: View {
             showSoftwareDrawer = true
         }
         errorMessage = message
+    }
+}
+
+private struct SoftwareMoveCommandModifier: ViewModifier {
+    let enabled: Bool
+    let action: (MoveCommandDirection) -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onMoveCommand(perform: action)
+        } else {
+            content
+        }
     }
 }
 

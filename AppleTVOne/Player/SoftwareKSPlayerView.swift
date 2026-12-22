@@ -6,6 +6,7 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
     let title: String
     let headers: [String: String]
     let onPlaybackReady: () -> Void
+    let onBufferingChange: (Bool) -> Void
     let onStatsUpdate: (LiveStreamStats) -> Void
     let onTimeUpdate: (Double, Double) -> Void
     let onError: (String) -> Void
@@ -16,9 +17,16 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
         KSOptions.secondPlayerType = nil
 
         let options = KSOptions()
-        options.userAgent = headers["User-Agent"] ?? "AptvPlayer/1.5.4"
-        options.appendHeader(headers)
-        options.hardwareDecode = false
+        if !headers.isEmpty {
+            if let ua = headers["User-Agent"] {
+                options.userAgent = ua
+            }
+            options.appendHeader(headers)
+        }
+        // Use stock KSPlayer defaults; only allow disguised .jpeg HLS segments required by bilibili.li.
+        options.formatContextOptions["allowed_extensions"] = "ALL"
+        options.formatContextOptions["allowed_segment_extensions"] = "ALL"
+        options.formatContextOptions["extension_picky"] = "0"
 
         let layer = KSPlayerLayer(
             url: url,
@@ -41,6 +49,7 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(
             onPlaybackReady: onPlaybackReady,
+            onBufferingChange: onBufferingChange,
             onStatsUpdate: onStatsUpdate,
             onTimeUpdate: onTimeUpdate,
             onError: onError
@@ -50,6 +59,7 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
     final class Coordinator: NSObject, KSPlayerLayerDelegate {
         var playerLayer: KSPlayerLayer?
         private let onPlaybackReady: () -> Void
+        private let onBufferingChange: (Bool) -> Void
         private let onStatsUpdate: (LiveStreamStats) -> Void
         private let onTimeUpdate: (Double, Double) -> Void
         private let onError: (String) -> Void
@@ -57,11 +67,13 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
 
         init(
             onPlaybackReady: @escaping () -> Void,
+            onBufferingChange: @escaping (Bool) -> Void,
             onStatsUpdate: @escaping (LiveStreamStats) -> Void,
             onTimeUpdate: @escaping (Double, Double) -> Void,
             onError: @escaping (String) -> Void
         ) {
             self.onPlaybackReady = onPlaybackReady
+            self.onBufferingChange = onBufferingChange
             self.onStatsUpdate = onStatsUpdate
             self.onTimeUpdate = onTimeUpdate
             self.onError = onError
@@ -70,14 +82,18 @@ struct SoftwareKSPlayerView: UIViewRepresentable {
         func player(layer: KSPlayerLayer, state: KSPlayerState) {
             DispatchQueue.main.async {
                 switch state {
-                case .readyToPlay:
+                case .preparing, .buffering:
+                    self.onBufferingChange(true)
+                case .bufferFinished, .readyToPlay:
+                    self.onBufferingChange(false)
                     if !self.didReportReady {
                         self.didReportReady = true
                         self.onPlaybackReady()
                     }
                     self.emitStats(from: layer)
                 case .error:
-                    self.onError("软解引擎无法播放当前流")
+                    self.onBufferingChange(false)
+                    self.onError("播放器无法播放当前流")
                 default:
                     break
                 }

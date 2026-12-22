@@ -12,6 +12,7 @@
 		0FDA95A0C2B780816AEE98F9 /* PlaybackContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F80FD006181B917329CADE59 /* PlaybackContainerView.swift */; };
 		0FDBAB3E363888D1C851D83D /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 765B89FC4E2D22743F01E46F /* Theme.swift */; };
 		12C84B4299E0E63BC2FE9148 /* HistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44A06AF5B10BF3648A63F4F3 /* HistoryStore.swift */; };
+		1D567A9A66C8C9CDB19F36DD /* RadioNowPlayingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6B211DAF9F6B9BB2471BC89 /* RadioNowPlayingView.swift */; };
 		23BFB26F61BD1C6F5AC02897 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D20AEE80DE9096B99728EB8 /* APIClient.swift */; };
 		276B517A00ED571E29B39061 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB608D0E09E15A3A12897C45 /* Models.swift */; };
 		3058A230519F928948B07F09 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64BBFAC4AD7B31E77F1E2932 /* SettingsView.swift */; };
@@ -49,6 +50,7 @@
 		D80D9C5F5565216967A006EB /* LiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveView.swift; sourceTree = "<group>"; };
 		D93D41322ABAC623F9F36C02 /* AppleTVOne.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AppleTVOne.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E553FD6B1B0EB44B156DD9E6 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		E6B211DAF9F6B9BB2471BC89 /* RadioNowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadioNowPlayingView.swift; sourceTree = "<group>"; };
 		EB608D0E09E15A3A12897C45 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		F80FD006181B917329CADE59 /* PlaybackContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackContainerView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -83,6 +85,7 @@
 			children = (
 				851C36A3CA0664B1CBC57278 /* NativeAVPlayerView.swift */,
 				F80FD006181B917329CADE59 /* PlaybackContainerView.swift */,
+				E6B211DAF9F6B9BB2471BC89 /* RadioNowPlayingView.swift */,
 				C5C3B8016EB1FE4B8E846C9A /* SoftwareKSPlayerView.swift */,
 			);
 			path = Player;
@@ -220,6 +223,7 @@
 				F6B3F51E68A52BC41E95BAE2 /* NativeAVPlayerView.swift in Sources */,
 				0FDA95A0C2B780816AEE98F9 /* PlaybackContainerView.swift in Sources */,
 				36D7BAD90C3F6B82698031A8 /* QRLoginView.swift in Sources */,
+				1D567A9A66C8C9CDB19F36DD /* RadioNowPlayingView.swift in Sources */,
 				62372BA49E2A985225F04520 /* SearchView.swift in Sources */,
 				3058A230519F928948B07F09 /* SettingsView.swift in Sources */,
 				D901B3919C9D21A0EB1E122E /* ShowDetailView.swift in Sources */,
@@ -265,7 +269,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_BITCODE = NO;
@@ -285,7 +289,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 1.0.5;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -332,7 +336,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_BITCODE = NO;
@@ -346,7 +350,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 1.0.5;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

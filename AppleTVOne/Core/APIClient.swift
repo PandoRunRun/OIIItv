@@ -155,6 +155,46 @@ final class APIClient {
         return res.events ?? []
     }
 
+    func fetchLiveDirectory() async -> LiveDirectoryResponse {
+        do {
+            let req = try buildRequest(path: "/api/live/directory")
+            let res: LiveDirectoryResponse = try await perform(req)
+            // Keep bundled local 16:9 covers attached when IDs match
+            let localMap = Dictionary(uniqueKeysWithValues: LiveDirectoryDefaults.tvChannels.compactMap { ch in
+                ch.localAssetName.map { (ch.id, $0) }
+            })
+            let mergedTV = res.tvChannels.map { ch -> MusicTvChannelItem in
+                var copy = ch
+                if copy.localAssetName == nil { copy.localAssetName = localMap[ch.id] }
+                return copy
+            }
+            return LiveDirectoryResponse(
+                tvChannels: mergedTV.isEmpty ? LiveDirectoryDefaults.tvChannels : mergedTV,
+                radioGroups: res.radioGroups.isEmpty ? LiveDirectoryDefaults.radioGroups : res.radioGroups
+            )
+        } catch {
+            return LiveDirectoryResponse(
+                tvChannels: LiveDirectoryDefaults.tvChannels,
+                radioGroups: LiveDirectoryDefaults.radioGroups
+            )
+        }
+    }
+
+    func fetchRadioNowPlaying(endpoint: String) async -> RadioNowPlayingResponse? {
+        let sep = endpoint.contains("?") ? "&" : "?"
+        let busted = "\(endpoint)\(sep)_=\(Int(Date().timeIntervalSince1970 * 1000))"
+        guard let url = URL(string: busted) else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8)
+        req.setValue("no-cache, no-store, must-revalidate", forHTTPHeaderField: "Cache-Control")
+        req.setValue("no-cache", forHTTPHeaderField: "Pragma")
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? decoder.decode(RadioNowPlayingResponse.self, from: data)
+    }
+
     func resolvePlayback(kind: String, id: String, title: String, cookieHeader: String) async throws -> MgtvResolveResponse {
         let payload = MgtvResolveRequest(kind: kind, id: id, title: title)
         let data = try JSONEncoder().encode(payload)

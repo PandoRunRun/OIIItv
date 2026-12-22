@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "mtv_biggest_pop.jpg",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
